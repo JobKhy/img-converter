@@ -313,6 +313,7 @@ dependencies = [
  "fast_image_resize",
  "image",
  "jpeg-encoder",
+ "moxcms",
  "napi",
  "napi-build",
  "napi-derive",

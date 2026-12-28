@@ -32,6 +32,15 @@ pub struct Metadata {
 }
 
 #[napi(object)]
+#[derive(Default)]
+pub struct OutputOptions {
+  /// 1-100, for JPEG and lossy WebP. Default: 80.
+  pub quality: Option<f64>,
+  /// WebP only. Default: false.
+  pub lossless: Option<bool>,
+}
+
+#[napi(object)]
 pub struct ResizeOptions {
   pub width: Option<f64>,
   pub height: Option<f64>,
@@ -179,8 +188,39 @@ impl Img {
 
   /// Sets the output format. Without it, the format follows the output file extension or the input.
   #[napi]
-  pub fn to_format(&mut self, format: String) -> Result<&Self> {
-    self.pipeline.format = Some(Format::parse(&format)?);
+  pub fn to_format(&mut self, format: String, options: Option<OutputOptions>) -> Result<&Self> {
+    self.output(Format::parse(&format)?, options)
+  }
+
+  #[napi]
+  pub fn jpeg(
+    &mut self,
+    #[napi(ts_arg_type = "{ quality?: number }")] options: Option<OutputOptions>,
+  ) -> Result<&Self> {
+    self.output(Format::Jpeg, options)
+  }
+
+  #[napi]
+  pub fn png(&mut self) -> Result<&Self> {
+    self.output(Format::Png, None)
+  }
+
+  #[napi]
+  pub fn webp(&mut self, options: Option<OutputOptions>) -> Result<&Self> {
+    self.output(Format::WebP, options)
+  }
+
+  fn output(&mut self, format: Format, options: Option<OutputOptions>) -> Result<&Self> {
+    let OutputOptions { quality, lossless } = options.unwrap_or_default();
+    let mut encode = EncodeOptions { lossless: lossless.unwrap_or(false), ..Default::default() };
+    if let Some(quality) = quality {
+      if quality.fract() != 0.0 || !(1.0..=100.0).contains(&quality) {
+        return Err(codec::invalid(format!("quality must be 1-100, got {quality}")));
+      }
+      encode.quality = quality as u8;
+    }
+    self.pipeline.format = Some(format);
+    self.pipeline.options = encode;
     Ok(self)
   }
 

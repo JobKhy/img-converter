@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as esm from '../index.js'
-import { bmp, png, readBmp, withOrientation } from './helpers.mjs'
+import { bmp, chunk, png, readBmp, withOrientation } from './helpers.mjs'
 
 const { convertImageFile, Img } = esm
 const gradient = (w, h) => bmp(w, h, (x, y) => [x * 20, y * 20, 100])
@@ -95,6 +95,17 @@ test('rejects oversized images before decoding', async () => {
   huge.writeInt32LE(30000, 22)
   await assert.rejects(new Img(huge).toFormat('png').toBuffer(), /exceeds pixel limit/)
   assert.throws(() => convertImageFile(huge, 'png'), /exceeds pixel limit/)
+})
+
+test('rejects deep images that need too much memory', async () => {
+  // 12000x12000 is under the pixel limit, but 16-bit RGBA needs 1.15 GB.
+  const small = png(1, 1, () => RED.concat(255))
+  const header = Buffer.from(small.subarray(16, 29))
+  header.writeUInt32BE(12000, 0)
+  header.writeUInt32BE(12000, 4)
+  header[8] = 16
+  const deep = Buffer.concat([small.subarray(0, 8), chunk('IHDR', header), small.subarray(33)])
+  await assert.rejects(new Img(deep).toBuffer(), /needs too much memory/)
 })
 
 test('flattens alpha onto white for JPEG', async () => {
@@ -215,4 +226,38 @@ test('grayscale removes colour and keeps transparency', async () => {
   assert.ok(r === g && g === b)
   const clear = await new Img(png(4, 4, () => [9, 9, 9, 0])).grayscale().toBuffer()
   assert.equal((await new Img(clear).metadata()).hasAlpha, true)
+})
+
+const detailed = () => new Img(bmp(64, 64, (x, y) => [(x * 37) & 255, (y * 59) & 255, (x * y) & 255]))
+
+for (const format of ['jpeg', 'webp']) {
+  test(`${format} quality controls the size`, async () => {
+    const low = await detailed()[format]({ quality: 30 }).toBuffer()
+    const high = await detailed()[format]({ quality: 90 }).toBuffer()
+    assert.ok(low.length < high.length, `${low.length} < ${high.length}`)
+    assert.deepEqual(await detailed().toFormat(format, { quality: 30 }).toBuffer(), low)
+    const standard = await detailed()[format]({ quality: 80 }).toBuffer()
+    assert.deepEqual(await detailed()[format]().toBuffer(), standard, 'default is 80')
+  })
+}
+
+test('png() selects PNG', async () => {
+  assert.equal(await formatOf(await detailed().png().toBuffer()), 'png')
+})
+
+test('lossless WebP keeps every pixel', async () => {
+  const webp = await detailed().webp({ lossless: true }).toBuffer()
+  const pixels = (img) => img.toFormat('bmp').toBuffer()
+  assert.deepEqual(await pixels(new Img(webp)), await pixels(detailed()))
+})
+
+test('rejects quality outside 1-100', () => {
+  for (const quality of [0, 101, -1, 50.5, NaN]) {
+    assert.throws(() => detailed().jpeg({ quality }), /quality must be 1-100/)
+  }
+})
+
+test('WebP rejects sides over 16383', async () => {
+  const wide = new Img(bmp(16384, 1, () => RED))
+  await assert.rejects(wide.webp().toBuffer(), /WebP supports at most 16383/)
 })

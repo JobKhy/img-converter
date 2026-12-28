@@ -19,7 +19,10 @@ export declare class Img {
   flop(): this
   grayscale(): this
   /** Sets the output format. Without it, the format follows the output file extension or the input. */
-  toFormat(format: string): this
+  toFormat(format: string, options?: OutputOptions | undefined | null): this
+  jpeg(options?: { quality?: number }): this
+  png(): this
+  webp(options?: OutputOptions | undefined | null): this
   toBuffer(): Promise<Buffer>
   toFile(path: string): Promise<void>
   /** Reads the header only. Dimensions are those of the upright image. */
@@ -34,6 +37,13 @@ export interface Metadata {
   height: number
   format: 'png' | 'jpeg' | 'bmp' | 'gif' | 'tiff' | 'webp'
   hasAlpha: boolean
+}
+
+export interface OutputOptions {
+  /** 1-100, for JPEG and lossy WebP. Default: 80. */
+  quality?: number
+  /** WebP only. Default: false. */
+  lossless?: boolean
 }
 
 export interface Region {

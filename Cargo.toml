@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
+moxcms = "0.8.2"
 napi = "3.18.0"
 napi-derive = "3.9.0"
 webp = { version = "0.3.1", default-features = false }
