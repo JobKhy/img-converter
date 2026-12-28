@@ -289,3 +289,43 @@ test('shrinking a rotated JPEG uses its upright size', async () => {
   assert.deepEqual(size(out), [50, 100])
   assert.ok(out.at(25, 2)[0] < 20 && out.at(25, 97)[0] > 235, 'red still grows along the original width')
 })
+
+test('rejects truncated JPEGs instead of filling in grey', async () => {
+  const jpeg = await new Img(smooth(800, 600)).jpeg().toBuffer()
+  for (const keep of [0.95, 0.5, 0.1]) {
+    const cut = jpeg.subarray(0, Math.floor(jpeg.length * keep))
+    await assert.rejects(new Img(cut).toFormat('png').toBuffer(), /Failed to decode/, `kept ${keep}`)
+    await assert.rejects(new Img(cut).resize({ width: 80 }).toBuffer(), /Failed to decode/, `kept ${keep}, resized`)
+  }
+})
+
+test('shrinking a JPEG ignores hidden pixels past its edge', async () => {
+  // Losslessly cropped photos keep whole 8x8 blocks: here black columns 801-807 lie outside the image.
+  const jpeg = await new Img(bmp(808, 600, (x) => (x > 800 ? [0, 0, 0] : [255, 255, 255]))).jpeg({ quality: 100 }).toBuffer()
+  const frame = jpeg.indexOf(Buffer.from([0xff, 0xc0]))
+  assert.equal(jpeg.readUInt16BE(frame + 7), 808)
+  jpeg.writeUInt16BE(801, frame + 7)
+  for (const width of [50, 100, 200]) {
+    const out = await render(new Img(jpeg).resize({ width }))
+    assert.ok(out.at(width - 1, 10)[0] >= 250, `width ${width}: ${out.at(width - 1, 10)}`)
+  }
+})
+
+test('shrinking an odd-sized JPEG does not shift the picture', async () => {
+  const wave = (v) => 128 + 120 * Math.sin(v)
+  const meanError = async (w, h) => {
+    const source = bmp(w, h, (x, y) => [wave(x / 6), wave(y / 6), wave((x + y) / 8)])
+    const jpeg = await new Img(source).jpeg({ quality: 100 }).toBuffer()
+    const a = await render(new Img(jpeg).resize({ width: 100 }))
+    const b = await render(new Img(source).resize({ width: 100 }))
+    let error = 0
+    for (let y = 0; y < a.height; y++) for (let x = 0; x < 100; x++) a.at(x, y).forEach((v, i) => (error += Math.abs(v - b.at(x, y)[i])))
+    return error / (a.height * 300)
+  }
+  // Even sizes show how much the two shrinking methods differ anyway. Drift gave 6 times that.
+  const normal = await meanError(800, 600)
+  for (const [w, h] of [[801, 603], [807, 605]]) {
+    const error = await meanError(w, h)
+    assert.ok(error < normal * 1.5, `${w}x${h}: mean error ${error.toFixed(1)}, normally ${normal.toFixed(1)}`)
+  }
+})

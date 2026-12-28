@@ -237,22 +237,41 @@ pub fn decode(data: &[u8], shrink: impl FnOnce(u32, u32) -> f64) -> Result<(Dyna
 }
 
 fn decode_jpeg(mut decoder: JpegDecoder<ZCursor<Vec<u8>>>, ratio: f64) -> Result<DynamicImage> {
-  let scale = match ratio {
-    r if r >= 8.0 => Some(JpegScale::Eighth),
-    r if r >= 4.0 => Some(JpegScale::Quarter),
-    r if r >= 2.0 => Some(JpegScale::Half),
-    _ => None,
-  };
-  // Some rare JPEG types cannot be scaled; those decode in full.
-  if scale.is_some_and(|scale| decoder.scaled_dimensions(scale).is_some()) {
+  // Otherwise a cut-off file decodes "successfully", with grey where data is missing.
+  decoder.set_incremental_mode(true);
+  let (width, height) = decoder.dimensions().unwrap_or_default();
+  // A side that does not divide evenly ends in a partial pixel, blended with hidden padding. That
+  // pixel is cropped off below, so only shrink where this shifts the output by under 1/4 pixel.
+  let negligible = |rest: usize| rest as f64 / ratio <= 0.25;
+  let shrink = [
+    (8, JpegScale::Eighth),
+    (4, JpegScale::Quarter),
+    (2, JpegScale::Half),
+  ]
+  .into_iter()
+  .find(|&(by, scale)| {
+    ratio >= by as f64
+      && negligible(width % by)
+      && negligible(height % by)
+      // Some rare JPEG types cannot be scaled; those decode in full.
+      && decoder.scaled_dimensions(scale).is_some()
+  });
+  if let Some((_, scale)) = shrink {
     let options = decoder.options().jpeg_set_scale(scale);
     decoder.set_options(options);
   }
   let pixels = decoder.decode().map_err(decode_error)?;
-  let (width, height) = decoder.output_dimensions().unwrap_or_default();
-  RgbImage::from_raw(width as u32, height as u32, pixels)
+  let (out_w, out_h) = decoder.output_dimensions().unwrap_or_default();
+  let img = RgbImage::from_raw(out_w as u32, out_h as u32, pixels)
     .map(DynamicImage::ImageRgb8)
-    .ok_or_else(|| decode_error("unexpected JPEG pixel layout"))
+    .ok_or_else(|| decode_error("unexpected JPEG pixel layout"))?;
+  let by = shrink.map_or(1, |(by, _)| by);
+  let whole = (width / by, height / by);
+  Ok(if whole == (out_w, out_h) {
+    img
+  } else {
+    img.crop_imm(0, 0, whole.0 as u32, whole.1 as u32)
+  })
 }
 
 /// Output carries no colour profile, so wide-gamut pixels must become sRGB or they look washed out.
@@ -411,16 +430,32 @@ mod tests {
 
   #[test]
   fn jpeg_shrinks_while_decoding() {
-    let data = jpeg(&[90; 101 * 50 * 3], 101, 50, jpeg_encoder::ColorType::Rgb);
-    for (ratio, size) in [
-      (1.0, (101, 50)),
-      (1.9, (101, 50)),
-      (2.0, (51, 25)),
-      (7.9, (26, 13)),
-      (50.0, (13, 7)),
-    ] {
+    let shrunk = |width: u16, height: u16, ratio: f64| {
+      let pixels = vec![90; usize::from(width) * usize::from(height) * 3];
+      let data = jpeg(&pixels, width, height, jpeg_encoder::ColorType::Rgb);
       let (img, _) = decode(&data, |_, _| ratio).unwrap();
-      assert_eq!((img.width(), img.height()), size, "ratio {ratio}");
+      (img.width(), img.height())
+    };
+    assert_eq!(shrunk(200, 104, 1.9), (200, 104));
+    assert_eq!(shrunk(200, 104, 2.0), (100, 52));
+    assert_eq!(shrunk(200, 104, 7.9), (50, 26));
+    assert_eq!(shrunk(200, 104, 50.0), (25, 13));
+    // An eighth would cut 7 of 807 pixels, nearly a whole output pixel, so settle for a half.
+    assert_eq!(shrunk(807, 600, 8.0), (403, 300));
+  }
+
+  #[test]
+  fn truncated_progressive_jpeg_is_an_error() {
+    let pixels: Vec<u8> = (0..200 * 200 * 3).map(|i| (i * 7 % 251) as u8).collect();
+    let mut data = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut data, 90);
+    encoder.set_progressive(true);
+    encoder
+      .encode(&pixels, 200, 200, jpeg_encoder::ColorType::Rgb)
+      .unwrap();
+    for ratio in [1.0, 8.0] {
+      assert!(decode(&data, |_, _| ratio).is_ok());
+      assert!(decode(&data[..data.len() / 2], |_, _| ratio).is_err());
     }
   }
 
