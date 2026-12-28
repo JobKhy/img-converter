@@ -1,13 +1,21 @@
-// Usage: node bench/bench.mjs [binding path] [--save file.json]
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+// Usage: node bench/bench.mjs [binding] [--old 1.x binding] [--sharp folder containing node_modules/sharp]
+// Every round runs all contenders in turn, so background load hits them equally.
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
 import { bmp } from '../__test__/helpers.mjs'
 
-const args = process.argv.slice(2)
-const saveAt = args.indexOf('--save')
-const saveTo = saveAt >= 0 ? args.splice(saveAt, 2)[1] : null
-const { convertImageFile } = createRequire(import.meta.url)(resolve(args[0] ?? 'index.js'))
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: { old: { type: 'string' }, sharp: { type: 'string' } },
+})
+const require = createRequire(import.meta.url)
+const binding = resolve(positionals[0] ?? `img-converter.${process.platform}-${process.arch}-msvc.node`)
+const { convertImageFile, Img } = require(binding)
+const old = values.old && require(resolve(values.old))
+const sharp = values.sharp && createRequire(resolve(values.sharp, 'package.json'))('sharp')
+if (sharp) sharp.cache(false)
 
 // Inputs are cached so every binding is timed on identical bytes.
 const dir = new URL('./.inputs/', import.meta.url)
@@ -24,24 +32,58 @@ if (!existsSync(file('jpg')) || !existsSync(file('png'))) {
 const jpg = readFileSync(file('jpg'))
 const png = readFileSync(file('png'))
 
+// 1.x could only write lossless WebP and could not resize.
 const cases = {
-  'jpeg to png': () => convertImageFile(jpg, 'png'),
-  'png to jpeg': () => convertImageFile(png, 'jpeg'),
-  'png to webp': () => convertImageFile(png, 'webp'),
+  'jpeg to png': {
+    old: () => old.convertImageFile(jpg, 'png'),
+    new: () => convertImageFile(jpg, 'png'),
+    sharp: () => sharp(jpg).png().toBuffer(),
+  },
+  'png to jpeg': {
+    old: () => old.convertImageFile(png, 'jpeg'),
+    new: () => convertImageFile(png, 'jpeg'),
+    sharp: () => sharp(png).jpeg().toBuffer(),
+  },
+  'png to webp': {
+    new: () => convertImageFile(png, 'webp'),
+    sharp: () => sharp(png).webp().toBuffer(),
+  },
+  'png to lossless webp': {
+    old: () => old.convertImageFile(png, 'webp'),
+    new: () => new Img(png).webp({ lossless: true }).toBuffer(),
+    sharp: () => sharp(png).webp({ lossless: true }).toBuffer(),
+  },
+  'jpeg to 800px jpeg': {
+    new: () => new Img(jpg).resize({ width: 800 }).toBuffer(),
+    sharp: () => sharp(jpg).resize({ width: 800 }).jpeg().toBuffer(),
+  },
+  'png to 800px webp': {
+    new: () => new Img(png).resize({ width: 800 }).webp().toBuffer(),
+    sharp: () => sharp(png).resize({ width: 800 }).webp().toBuffer(),
+  },
 }
 
-const results = {}
-for (const [name, run] of Object.entries(cases)) {
-  const times = []
-  const output = await run() // warm-up
+const available = { old, new: true, sharp }
+const table = {}
+for (const [name, contenders] of Object.entries(cases)) {
+  const runs = Object.entries(contenders).filter(([who]) => available[who])
+  const times = Object.fromEntries(runs.map(([who]) => [who, []]))
+  table[name] = {}
   const start = performance.now()
-  while (times.length < 20 && (times.length < 5 || performance.now() - start < 6000)) {
-    const t = performance.now()
-    await run()
-    times.push(performance.now() - t)
+  // Round 0 is a warm-up.
+  for (let round = 0; round <= 15 && (round <= 3 || performance.now() - start < 7000); round++) {
+    for (const [who, run] of runs) {
+      const t = performance.now()
+      const { length } = await run()
+      if (round > 0) times[who].push(performance.now() - t)
+      table[name][`${who} kB`] = Math.round(length / 1000)
+    }
   }
-  times.sort((a, b) => a - b)
-  results[name] = { ms: Math.round(times[times.length >> 1]), runs: times.length, bytes: output.length }
+  for (const [who, list] of Object.entries(times)) {
+    list.sort((a, b) => a - b)
+    table[name][`${who} ms`] = Math.round(list[list.length >> 1])
+  }
 }
-console.table(results)
-if (saveTo) writeFileSync(saveTo, `${JSON.stringify(results, null, 2)}\n`)
+console.table(table, ['old ms', 'new ms', 'sharp ms', 'old kB', 'new kB', 'sharp kB'])
+if (old) console.log(`old binary: ${statSync(resolve(values.old)).size} bytes`)
+console.log(`new binary: ${statSync(binding).size} bytes`)

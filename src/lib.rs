@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub fn convert_image_file(input_data: Buffer, format: String) -> Result<Buffer> {
   let format = Format::parse(&format)?;
   guard(|| {
-    let (img, _) = codec::decode(&input_data)?;
+    let (img, _) = codec::decode(&input_data, |_, _| 1.0)?;
     Ok(codec::encode(&img, format, EncodeOptions::default())?.into())
   })
 }
@@ -94,8 +94,10 @@ struct Pipeline {
 impl Pipeline {
   fn run(&self, fallback: Option<Format>) -> Result<Vec<u8>> {
     guard(|| {
-      let (mut img, source) = self.input.read(codec::decode)?;
-      for op in &self.ops {
+      let mut ops = self.ops.clone();
+      let (mut img, source) =
+        self.input.read(|bytes| codec::decode(bytes, |width, height| ops::plan_shrink(&mut ops, width, height)))?;
+      for op in &ops {
         img = ops::apply(img, op)?;
       }
       codec::encode(&img, self.format.or(fallback).unwrap_or(source), self.options)

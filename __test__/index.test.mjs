@@ -261,3 +261,31 @@ test('WebP rejects sides over 16383', async () => {
   const wide = new Img(bmp(16384, 1, () => RED))
   await assert.rejects(wide.webp().toBuffer(), /WebP supports at most 16383/)
 })
+
+// Smooth, so that JPEG loss stays small and only real misplacement shows up.
+const smooth = (w, h) => bmp(w, h, (x, y) => [(x * 255) / w, (y * 255) / h, 128])
+
+test('shrinking a JPEG matches shrinking the same pixels from BMP', async () => {
+  const jpeg = await new Img(smooth(801, 603)).jpeg({ quality: 100 }).toBuffer()
+  for (const options of [
+    { width: 100 },
+    { width: 90, height: 90 },
+    { width: 90, height: 90, fit: 'inside' },
+    { width: 60, height: 150, fit: 'fill' },
+    { width: 399, withoutEnlargement: true },
+  ]) {
+    const a = await render(new Img(jpeg).resize(options))
+    const b = await render(new Img(smooth(801, 603)).resize(options))
+    assert.deepEqual(size(a), size(b), JSON.stringify(options))
+    for (const [x, y] of [[1, 1], [a.width - 2, 1], [a.width >> 1, a.height >> 1], [2, a.height - 2]]) {
+      a.at(x, y).forEach((v, i) => assert.ok(Math.abs(v - b.at(x, y)[i]) <= 6, `${JSON.stringify(options)} at ${x},${y}: ${a.at(x, y)} vs ${b.at(x, y)}`))
+    }
+  }
+})
+
+test('shrinking a rotated JPEG uses its upright size', async () => {
+  const jpeg = withOrientation(await new Img(smooth(800, 400)).jpeg().toBuffer(), 6)
+  const out = await render(new Img(jpeg).resize({ width: 50 }))
+  assert.deepEqual(size(out), [50, 100])
+  assert.ok(out.at(25, 2)[0] < 20 && out.at(25, 97)[0] > 235, 'red still grows along the original width')
+})
