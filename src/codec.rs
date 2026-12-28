@@ -101,10 +101,15 @@ fn open(data: &[u8]) -> Result<(impl ImageDecoder + '_, Format)> {
   reader.limits(limits);
   let decoder = reader.into_decoder().map_err(decode_error)?;
   let (width, height) = decoder.dimensions();
+  check_size(width, height)?;
+  Ok((decoder, format))
+}
+
+pub fn check_size(width: u32, height: u32) -> Result<()> {
   if u64::from(width) * u64::from(height) > MAX_PIXELS {
     return Err(fail(format!("Image of {width}x{height} exceeds pixel limit of {MAX_PIXELS}")));
   }
-  Ok((decoder, format))
+  Ok(())
 }
 
 fn decode_error(e: image::ImageError) -> Error {
@@ -133,7 +138,7 @@ pub fn decode(data: &[u8]) -> Result<(DynamicImage, Format)> {
   Ok((img, format))
 }
 
-fn to_8bit(img: DynamicImage) -> DynamicImage {
+pub fn to_8bit(img: DynamicImage) -> DynamicImage {
   if img.color().has_alpha() {
     DynamicImage::ImageRgba8(img.into_rgba8())
   } else {

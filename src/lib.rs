@@ -1,10 +1,13 @@
 #![deny(clippy::all)]
 
 mod codec;
+mod ops;
 
 use codec::{EncodeOptions, Format};
+use image::metadata::Orientation;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+use ops::{Fit, Op};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::Arc;
@@ -28,6 +31,34 @@ pub struct Metadata {
   pub has_alpha: bool,
 }
 
+#[napi(object)]
+pub struct ResizeOptions {
+  pub width: Option<f64>,
+  pub height: Option<f64>,
+  /// How to fit when both sides are given. Default: `cover`, which crops from the centre.
+  #[napi(ts_type = "'cover' | 'fill' | 'inside'")]
+  pub fit: Option<String>,
+  /// Keep images that are already smaller than the target. Default: false.
+  pub without_enlargement: Option<bool>,
+}
+
+#[napi(object)]
+pub struct Region {
+  pub left: f64,
+  pub top: f64,
+  pub width: f64,
+  pub height: f64,
+}
+
+/// JS numbers arrive as f64, so that `-1` or `1.5` is an error rather than a wrapped integer.
+fn integer(name: &str, value: f64, min: u32) -> Result<u32> {
+  if value.fract() == 0.0 && value >= f64::from(min) && value <= f64::from(u32::MAX) {
+    return Ok(value as u32);
+  }
+  let kind = if min == 0 { "zero or a positive integer" } else { "a positive integer" };
+  Err(codec::invalid(format!("{name} must be {kind}, got {value}")))
+}
+
 enum Input {
   Bytes(Buffer),
   File(String),
@@ -46,6 +77,7 @@ impl Input {
 #[derive(Clone)]
 struct Pipeline {
   input: Arc<Input>,
+  ops: Vec<Op>,
   format: Option<Format>,
   options: EncodeOptions,
 }
@@ -53,7 +85,10 @@ struct Pipeline {
 impl Pipeline {
   fn run(&self, fallback: Option<Format>) -> Result<Vec<u8>> {
     guard(|| {
-      let (img, source) = self.input.read(codec::decode)?;
+      let (mut img, source) = self.input.read(codec::decode)?;
+      for op in &self.ops {
+        img = ops::apply(img, op)?;
+      }
       codec::encode(&img, self.format.or(fallback).unwrap_or(source), self.options)
     })
   }
@@ -64,7 +99,8 @@ fn guard<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
   catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(codec::fail("Internal error while processing the image")))
 }
 
-/// An image pipeline. Nothing runs until `toBuffer()`, `toFile()` or `metadata()`.
+/// An image pipeline. Operations apply in the order they are called.
+/// Nothing runs until `toBuffer()`, `toFile()` or `metadata()`.
 #[napi]
 pub struct Img {
   pipeline: Pipeline,
@@ -79,7 +115,66 @@ impl Img {
       Either::A(bytes) => Input::Bytes(bytes),
       Either::B(path) => Input::File(path),
     });
-    Self { pipeline: Pipeline { input, format: None, options: EncodeOptions::default() } }
+    Self { pipeline: Pipeline { input, ops: Vec::new(), format: None, options: EncodeOptions::default() } }
+  }
+
+  /// Resizes with Lanczos3. With only one side given, the other follows the aspect ratio.
+  #[napi]
+  pub fn resize(&mut self, options: ResizeOptions) -> Result<&Self> {
+    if options.width.is_none() && options.height.is_none() {
+      return Err(codec::invalid("resize needs a width or height"));
+    }
+    self.pipeline.ops.push(Op::Resize {
+      width: options.width.map(|v| integer("width", v, 1)).transpose()?,
+      height: options.height.map(|v| integer("height", v, 1)).transpose()?,
+      fit: options.fit.as_deref().map_or(Ok(Fit::Cover), Fit::parse)?,
+      without_enlargement: options.without_enlargement.unwrap_or(false),
+    });
+    Ok(self)
+  }
+
+  /// Cuts out a region.
+  #[napi]
+  pub fn extract(&mut self, region: Region) -> Result<&Self> {
+    self.pipeline.ops.push(Op::Extract {
+      left: integer("left", region.left, 0)?,
+      top: integer("top", region.top, 0)?,
+      width: integer("width", region.width, 1)?,
+      height: integer("height", region.height, 1)?,
+    });
+    Ok(self)
+  }
+
+  /// Rotates clockwise. EXIF orientation is already applied when the image is read.
+  #[napi]
+  pub fn rotate(&mut self, #[napi(ts_arg_type = "90 | 180 | 270")] degrees: f64) -> Result<&Self> {
+    self.pipeline.ops.push(Op::Orient(match degrees {
+      90.0 => Orientation::Rotate90,
+      180.0 => Orientation::Rotate180,
+      270.0 => Orientation::Rotate270,
+      _ => return Err(codec::invalid(format!("rotate takes 90, 180 or 270 degrees, got {degrees}"))),
+    }));
+    Ok(self)
+  }
+
+  /// Mirrors top to bottom.
+  #[napi]
+  pub fn flip(&mut self) -> &Self {
+    self.pipeline.ops.push(Op::Orient(Orientation::FlipVertical));
+    self
+  }
+
+  /// Mirrors left to right.
+  #[napi]
+  pub fn flop(&mut self) -> &Self {
+    self.pipeline.ops.push(Op::Orient(Orientation::FlipHorizontal));
+    self
+  }
+
+  #[napi]
+  pub fn grayscale(&mut self) -> &Self {
+    self.pipeline.ops.push(Op::Grayscale);
+    self
   }
 
   /// Sets the output format. Without it, the format follows the output file extension or the input.

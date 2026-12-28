@@ -121,3 +121,98 @@ test('does not block the event loop', async () => {
   assert.equal(settled, false)
   await work
 })
+
+const RED = [255, 0, 0]
+const BLUE = [0, 0, 255]
+const render = async (img) => readBmp(await img.toFormat('bmp').toBuffer())
+const size = ({ width, height }) => [width, height]
+const photo = () => new Img(bmp(80, 60, (x, y) => [x * 3, y * 4, 100]))
+// One red pixel in the top-left corner of a blue 4x2 image.
+const corner = () => new Img(bmp(4, 2, (x, y) => (x + y === 0 ? RED : BLUE)))
+
+for (const [name, options, expected] of [
+  ['one side keeps the aspect ratio', { width: 40 }, [40, 30]],
+  ['height alone works too', { height: 30 }, [40, 30]],
+  ['cover fills the box by default', { width: 40, height: 40 }, [40, 40]],
+  ['fill stretches to the box', { width: 40, height: 40, fit: 'fill' }, [40, 40]],
+  ['inside fits within the box', { width: 40, height: 40, fit: 'inside' }, [40, 30]],
+  ['enlarges by default', { width: 160 }, [160, 120]],
+  ['withoutEnlargement keeps small images', { width: 160, withoutEnlargement: true }, [80, 60]],
+]) {
+  test(`resize: ${name}`, async () => {
+    assert.deepEqual(size(await render(photo().resize(options))), expected)
+  })
+}
+
+test('resize never produces a zero dimension', async () => {
+  const line = new Img(bmp(80, 1, () => RED))
+  assert.deepEqual(size(await render(line.resize({ width: 1 }))), [1, 1])
+})
+
+test('resize cover crops from the centre and fill does not', async () => {
+  // Red | blue | red, with the outer thirds outside a centred square.
+  const bands = () => new Img(bmp(60, 20, (x) => (x < 20 || x >= 40 ? RED : BLUE)))
+  const cover = await render(bands().resize({ width: 10, height: 10 }))
+  assert.ok(cover.at(1, 5)[2] > 200, 'cover shows only the blue centre')
+  const fill = await render(bands().resize({ width: 10, height: 10, fit: 'fill' }))
+  assert.ok(fill.at(0, 5)[0] > 200, 'fill still shows the red edge')
+})
+
+test('resize does not bleed colour out of transparent pixels', async () => {
+  // Opaque white next to transparent black must stay white at the edge, not turn grey.
+  const edge = new Img(png(40, 40, (x) => (x < 21 ? [255, 255, 255, 255] : [0, 0, 0, 0])))
+  const out = await render(new Img(await edge.resize({ width: 10 }).toFormat('jpeg').toBuffer()))
+  for (let x = 0; x < 10; x++) assert.ok(Math.min(...out.at(x, 5)) >= 250, `pixel ${x}`)
+})
+
+test('resize rejects bad options', () => {
+  assert.throws(() => photo().resize({}), /width or height/)
+  assert.throws(() => photo().resize({ width: 0 }), /width must be a positive integer/)
+  assert.throws(() => photo().resize({ width: -5 }), /width must be a positive integer/)
+  assert.throws(() => photo().resize({ height: 1.5 }), /height must be a positive integer/)
+  assert.throws(() => photo().resize({ width: 10, fit: 'squash' }), /fit must be/)
+})
+
+test('resize rejects oversized output', async () => {
+  await assert.rejects(render(photo().resize({ width: 60000 })), /exceeds pixel limit/)
+})
+
+test('extract cuts out a region', async () => {
+  const out = await render(corner().extract({ left: 0, top: 0, width: 2, height: 1 }))
+  assert.deepEqual([size(out), out.at(0, 0), out.at(1, 0)], [[2, 1], RED, BLUE])
+})
+
+test('extract rejects regions outside the image', async () => {
+  const outside = { left: 70, top: 0, width: 20, height: 10 }
+  await assert.rejects(render(photo().extract(outside)), /outside the image/)
+  assert.throws(() => photo().extract({ ...outside, left: -1 }), /left must be/)
+})
+
+test('rotate turns clockwise', async () => {
+  const quarter = await render(corner().rotate(90))
+  assert.deepEqual([size(quarter), quarter.at(1, 0)], [[2, 4], RED])
+  const half = await render(corner().rotate(180))
+  assert.deepEqual([size(half), half.at(3, 1)], [[4, 2], RED])
+  const threeQuarters = await render(corner().rotate(270))
+  assert.deepEqual([size(threeQuarters), threeQuarters.at(0, 3)], [[2, 4], RED])
+  assert.throws(() => corner().rotate(45), /90, 180 or 270/)
+})
+
+test('flip mirrors vertically and flop horizontally', async () => {
+  assert.deepEqual((await render(corner().flip())).at(0, 1), RED)
+  assert.deepEqual((await render(corner().flop())).at(3, 0), RED)
+})
+
+test('operations run in call order', async () => {
+  const region = { left: 0, top: 0, width: 20, height: 20 }
+  const cropFirst = await render(photo().extract(region).resize({ width: 40 }))
+  const resizeFirst = await render(photo().resize({ width: 40 }).extract(region))
+  assert.deepEqual([size(cropFirst), size(resizeFirst)], [[40, 40], [20, 20]])
+})
+
+test('grayscale removes colour and keeps transparency', async () => {
+  const [r, g, b] = (await render(photo().grayscale())).at(70, 10)
+  assert.ok(r === g && g === b)
+  const clear = await new Img(png(4, 4, () => [9, 9, 9, 0])).grayscale().toBuffer()
+  assert.equal((await new Img(clear).metadata()).hasAlpha, true)
+})
