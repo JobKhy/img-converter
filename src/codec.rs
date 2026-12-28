@@ -1,7 +1,11 @@
-use image::{DynamicImage, ImageFormat};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
 use napi::{Error, Result, Status};
 use std::fmt::Display;
 use std::io::Cursor;
+
+/// Same default as sharp: 0x3FFF * 0x3FFF.
+const MAX_PIXELS: u64 = 268_402_689;
 
 pub fn fail(message: impl Display) -> Error {
   Error::from_reason(message.to_string())
@@ -46,6 +50,17 @@ impl Format {
     }
   }
 
+  pub fn name(self) -> &'static str {
+    match self {
+      Self::Png => "png",
+      Self::Jpeg => "jpeg",
+      Self::Bmp => "bmp",
+      Self::Gif => "gif",
+      Self::Tiff => "tiff",
+      Self::WebP => "webp",
+    }
+  }
+
   fn codec(self) -> ImageFormat {
     match self {
       Self::Png => ImageFormat::Png,
@@ -70,12 +85,52 @@ impl Default for EncodeOptions {
   }
 }
 
-/// Decodes to 8-bit RGB, or RGBA when the source has alpha.
-pub fn decode(data: &[u8]) -> Result<(DynamicImage, Format)> {
+pub struct Info {
+  pub width: u32,
+  pub height: u32,
+  pub format: Format,
+  pub has_alpha: bool,
+}
+
+/// Reads the header and rejects oversized images before any pixels are allocated.
+fn open(data: &[u8]) -> Result<(impl ImageDecoder + '_, Format)> {
   let format = Format::detect(data)?;
-  let img = image::load_from_memory_with_format(data, format.codec())
-    .map_err(|e| fail(format!("Failed to decode image: {e}")))?;
-  Ok((to_8bit(img), format))
+  let mut reader = ImageReader::with_format(Cursor::new(data), format.codec());
+  let mut limits = Limits::default();
+  limits.max_alloc = Some(MAX_PIXELS * 8);
+  reader.limits(limits);
+  let decoder = reader.into_decoder().map_err(decode_error)?;
+  let (width, height) = decoder.dimensions();
+  if u64::from(width) * u64::from(height) > MAX_PIXELS {
+    return Err(fail(format!("Image of {width}x{height} exceeds pixel limit of {MAX_PIXELS}")));
+  }
+  Ok((decoder, format))
+}
+
+fn decode_error(e: image::ImageError) -> Error {
+  fail(format!("Failed to decode image: {e}"))
+}
+
+pub fn info(data: &[u8]) -> Result<Info> {
+  let (mut decoder, format) = open(data)?;
+  let (mut width, mut height) = decoder.dimensions();
+  if matches!(
+    decoder.orientation(),
+    Ok(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH)
+  ) {
+    std::mem::swap(&mut width, &mut height);
+  }
+  Ok(Info { width, height, format, has_alpha: decoder.color_type().has_alpha() })
+}
+
+/// Decodes to upright 8-bit RGB, or RGBA when the source has alpha.
+pub fn decode(data: &[u8]) -> Result<(DynamicImage, Format)> {
+  let (mut decoder, format) = open(data)?;
+  // Broken EXIF must not make an otherwise readable photo fail.
+  let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+  let mut img = to_8bit(DynamicImage::from_decoder(decoder).map_err(decode_error)?);
+  img.apply_orientation(orientation);
+  Ok((img, format))
 }
 
 fn to_8bit(img: DynamicImage) -> DynamicImage {
@@ -105,9 +160,22 @@ fn encode_jpeg(img: &DynamicImage, quality: u8, out: &mut Vec<u8>) -> Result<()>
   let encoder = jpeg_encoder::Encoder::new(out, quality);
   let result = match img {
     DynamicImage::ImageRgb8(rgb) => encoder.encode(rgb, width, height, jpeg_encoder::ColorType::Rgb),
-    _ => encoder.encode(&img.to_rgb8(), width, height, jpeg_encoder::ColorType::Rgb),
+    _ => encoder.encode(&flatten(img), width, height, jpeg_encoder::ColorType::Rgb),
   };
   result.map_err(|e| fail(format!("Failed to encode image: {e}")))
+}
+
+/// JPEG has no alpha, so blend onto white.
+fn flatten(img: &DynamicImage) -> RgbImage {
+  let rgba = img.to_rgba8();
+  let mut out = RgbImage::new(rgba.width(), rgba.height());
+  for (to, from) in out.pixels_mut().zip(rgba.pixels()) {
+    let alpha = u32::from(from[3]);
+    for channel in 0..3 {
+      to[channel] = ((u32::from(from[channel]) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+    }
+  }
+  out
 }
 
 fn encode_webp(img: &DynamicImage, options: EncodeOptions) -> Result<Vec<u8>> {

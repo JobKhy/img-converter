@@ -576,4 +576,5 @@ if (!nativeBinding) {
 }
 
 module.exports = nativeBinding
+module.exports.Img = nativeBinding.Img
 module.exports.convertImageFile = nativeBinding.convertImageFile
