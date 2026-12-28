@@ -1,20 +1,24 @@
 [package]
 edition = "2021"
 name = "img-converter"
-version = "0.0.0"
+version = "2.0.0"
+publish = false
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-# Default enable napi4 feature, see https://nodejs.org/api/n-api.html#node-api-version-matrix
-napi = { version = "2.12.2", default-features = false, features = ["napi4"] }
-napi-derive = "2.12.2"
-image = "0.25"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
+napi = "3.18.0"
+napi-derive = "3.9.0"
+webp = { version = "0.3.1", default-features = false }
 
 [build-dependencies]
-napi-build = "2.0.1"
+napi-build = "2.8.0"
 
 [profile.release]
-lto = true
+opt-level = 3
+lto = "fat"
+codegen-units = 1
 strip = "symbols"

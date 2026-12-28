@@ -1,0 +1,20 @@
+{
+  "binaryBytes": 3030528,
+  "cases": {
+    "jpeg to png": {
+      "ms": 84,
+      "runs": 20,
+      "bytes": 9401595
+    },
+    "png to jpeg": {
+      "ms": 230,
+      "runs": 20,
+      "bytes": 785780
+    },
+    "png to webp": {
+      "ms": 162,
+      "runs": 20,
+      "bytes": 21660352
+    }
+  }
+}
