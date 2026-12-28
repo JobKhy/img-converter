@@ -64,8 +64,14 @@ fn integer(name: &str, value: f64, min: u32) -> Result<u32> {
   if value.fract() == 0.0 && value >= f64::from(min) && value <= f64::from(u32::MAX) {
     return Ok(value as u32);
   }
-  let kind = if min == 0 { "zero or a positive integer" } else { "a positive integer" };
-  Err(codec::invalid(format!("{name} must be {kind}, got {value}")))
+  let kind = if min == 0 {
+    "zero or a positive integer"
+  } else {
+    "a positive integer"
+  };
+  Err(codec::invalid(format!(
+    "{name} must be {kind}, got {value}"
+  )))
 }
 
 enum Input {
@@ -77,7 +83,9 @@ impl Input {
   fn read<T>(&self, use_bytes: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
     match self {
       Self::Bytes(bytes) => use_bytes(bytes),
-      Self::File(path) => use_bytes(&std::fs::read(path).map_err(|e| codec::fail(format!("Cannot read {path}: {e}")))?),
+      Self::File(path) => use_bytes(
+        &std::fs::read(path).map_err(|e| codec::fail(format!("Cannot read {path}: {e}")))?,
+      ),
     }
   }
 }
@@ -95,19 +103,27 @@ impl Pipeline {
   fn run(&self, fallback: Option<Format>) -> Result<Vec<u8>> {
     guard(|| {
       let mut ops = self.ops.clone();
-      let (mut img, source) =
-        self.input.read(|bytes| codec::decode(bytes, |width, height| ops::plan_shrink(&mut ops, width, height)))?;
+      let (mut img, source) = self.input.read(|bytes| {
+        codec::decode(bytes, |width, height| {
+          ops::plan_shrink(&mut ops, width, height)
+        })
+      })?;
       for op in &ops {
         img = ops::apply(img, op)?;
       }
-      codec::encode(&img, self.format.or(fallback).unwrap_or(source), self.options)
+      codec::encode(
+        &img,
+        self.format.or(fallback).unwrap_or(source),
+        self.options,
+      )
     })
   }
 }
 
 /// A decoder bug must reject the promise, not take the whole Node process down.
 fn guard<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
-  catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err(codec::fail("Internal error while processing the image")))
+  catch_unwind(AssertUnwindSafe(work))
+    .unwrap_or_else(|_| Err(codec::fail("Internal error while processing the image")))
 }
 
 /// An image pipeline. Operations apply in the order they are called.
@@ -126,7 +142,14 @@ impl Img {
       Either::A(bytes) => Input::Bytes(bytes),
       Either::B(path) => Input::File(path),
     });
-    Self { pipeline: Pipeline { input, ops: Vec::new(), format: None, options: EncodeOptions::default() } }
+    Self {
+      pipeline: Pipeline {
+        input,
+        ops: Vec::new(),
+        format: None,
+        options: EncodeOptions::default(),
+      },
+    }
   }
 
   /// Resizes with Lanczos3. With only one side given, the other follows the aspect ratio.
@@ -137,7 +160,10 @@ impl Img {
     }
     self.pipeline.ops.push(Op::Resize {
       width: options.width.map(|v| integer("width", v, 1)).transpose()?,
-      height: options.height.map(|v| integer("height", v, 1)).transpose()?,
+      height: options
+        .height
+        .map(|v| integer("height", v, 1))
+        .transpose()?,
       fit: options.fit.as_deref().map_or(Ok(Fit::Cover), Fit::parse)?,
       without_enlargement: options.without_enlargement.unwrap_or(false),
     });
@@ -163,7 +189,11 @@ impl Img {
       90.0 => Orientation::Rotate90,
       180.0 => Orientation::Rotate180,
       270.0 => Orientation::Rotate270,
-      _ => return Err(codec::invalid(format!("rotate takes 90, 180 or 270 degrees, got {degrees}"))),
+      _ => {
+        return Err(codec::invalid(format!(
+          "rotate takes 90, 180 or 270 degrees, got {degrees}"
+        )))
+      }
     }));
     Ok(self)
   }
@@ -171,14 +201,20 @@ impl Img {
   /// Mirrors top to bottom.
   #[napi]
   pub fn flip(&mut self) -> &Self {
-    self.pipeline.ops.push(Op::Orient(Orientation::FlipVertical));
+    self
+      .pipeline
+      .ops
+      .push(Op::Orient(Orientation::FlipVertical));
     self
   }
 
   /// Mirrors left to right.
   #[napi]
   pub fn flop(&mut self) -> &Self {
-    self.pipeline.ops.push(Op::Orient(Orientation::FlipHorizontal));
+    self
+      .pipeline
+      .ops
+      .push(Op::Orient(Orientation::FlipHorizontal));
     self
   }
 
@@ -214,10 +250,15 @@ impl Img {
 
   fn output(&mut self, format: Format, options: Option<OutputOptions>) -> Result<&Self> {
     let OutputOptions { quality, lossless } = options.unwrap_or_default();
-    let mut encode = EncodeOptions { lossless: lossless.unwrap_or(false), ..Default::default() };
+    let mut encode = EncodeOptions {
+      lossless: lossless.unwrap_or(false),
+      ..Default::default()
+    };
     if let Some(quality) = quality {
       if quality.fract() != 0.0 || !(1.0..=100.0).contains(&quality) {
-        return Err(codec::invalid(format!("quality must be 1-100, got {quality}")));
+        return Err(codec::invalid(format!(
+          "quality must be 1-100, got {quality}"
+        )));
       }
       encode.quality = quality as u8;
     }
@@ -266,8 +307,15 @@ impl Task for ToFile {
 
   fn compute(&mut self) -> Result<()> {
     let Self(pipeline, path) = self;
-    let extension = Path::new(path.as_str()).extension().and_then(|e| e.to_str()).unwrap_or_default();
-    let fallback = if pipeline.format.is_none() { Some(Format::parse(extension)?) } else { None };
+    let extension = Path::new(path.as_str())
+      .extension()
+      .and_then(|e| e.to_str())
+      .unwrap_or_default();
+    let fallback = if pipeline.format.is_none() {
+      Some(Format::parse(extension)?)
+    } else {
+      None
+    };
     let bytes = pipeline.run(fallback)?;
     std::fs::write(&*path, bytes).map_err(|e| codec::fail(format!("Cannot write {path}: {e}")))
   }

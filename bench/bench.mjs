@@ -11,7 +11,7 @@ const { values, positionals } = parseArgs({
   options: { old: { type: 'string' }, sharp: { type: 'string' } },
 })
 const require = createRequire(import.meta.url)
-const binding = resolve(positionals[0] ?? `img-converter.${process.platform}-${process.arch}-msvc.node`)
+const binding = resolve(positionals[0] ?? 'index.js')
 const { convertImageFile, Img } = require(binding)
 const old = values.old && require(resolve(values.old))
 const sharp = values.sharp && createRequire(resolve(values.sharp, 'package.json'))('sharp')
@@ -86,4 +86,4 @@ for (const [name, contenders] of Object.entries(cases)) {
 }
 console.table(table, ['old ms', 'new ms', 'sharp ms', 'old kB', 'new kB', 'sharp kB'])
 if (old) console.log(`old binary: ${statSync(resolve(values.old)).size} bytes`)
-console.log(`new binary: ${statSync(binding).size} bytes`)
+if (binding.endsWith('.node')) console.log(`new binary: ${statSync(binding).size} bytes`)

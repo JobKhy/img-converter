@@ -18,15 +18,27 @@ impl Fit {
       "cover" => Ok(Self::Cover),
       "fill" => Ok(Self::Fill),
       "inside" => Ok(Self::Inside),
-      _ => Err(invalid(format!("fit must be 'cover', 'fill' or 'inside', got '{name}'"))),
+      _ => Err(invalid(format!(
+        "fit must be 'cover', 'fill' or 'inside', got '{name}'"
+      ))),
     }
   }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Op {
-  Resize { width: Option<u32>, height: Option<u32>, fit: Fit, without_enlargement: bool },
-  Extract { left: u32, top: u32, width: u32, height: u32 },
+  Resize {
+    width: Option<u32>,
+    height: Option<u32>,
+    fit: Fit,
+    without_enlargement: bool,
+  },
+  Extract {
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+  },
   /// Covers rotate, flip and flop.
   Orient(Orientation),
   Grayscale,
@@ -35,10 +47,22 @@ pub enum Op {
 /// Pins a leading resize to exact dimensions, worked out from the original size, and returns how far
 /// the decoder may shrink the image on the way in.
 pub fn plan_shrink(ops: &mut [Op], from_w: u32, from_h: u32) -> f64 {
-  let Some(Op::Resize { width, height, fit, without_enlargement }) = ops.first_mut() else {
+  let Some(Op::Resize {
+    width,
+    height,
+    fit,
+    without_enlargement,
+  }) = ops.first_mut()
+  else {
     return 1.0;
   };
-  let (to_w, to_h) = target_size((from_w, from_h), *width, *height, *fit, *without_enlargement);
+  let (to_w, to_h) = target_size(
+    (from_w, from_h),
+    *width,
+    *height,
+    *fit,
+    *without_enlargement,
+  );
   (*width, *height, *without_enlargement) = (Some(to_w), Some(to_h), false);
   if *fit == Fit::Inside {
     *fit = Fit::Fill; // the exact size already has the right proportions
@@ -48,12 +72,29 @@ pub fn plan_shrink(ops: &mut [Op], from_w: u32, from_h: u32) -> f64 {
 
 pub fn apply(mut img: DynamicImage, op: &Op) -> Result<DynamicImage> {
   match *op {
-    Op::Resize { width, height, fit, without_enlargement } => {
-      let (width, height) = target_size((img.width(), img.height()), width, height, fit, without_enlargement);
+    Op::Resize {
+      width,
+      height,
+      fit,
+      without_enlargement,
+    } => {
+      let (width, height) = target_size(
+        (img.width(), img.height()),
+        width,
+        height,
+        fit,
+        without_enlargement,
+      );
       resize(img, width, height, fit)
     }
-    Op::Extract { left, top, width, height } => {
-      let fits = |start: u32, len: u32, max: u32| u64::from(start) + u64::from(len) <= u64::from(max);
+    Op::Extract {
+      left,
+      top,
+      width,
+      height,
+    } => {
+      let fits =
+        |start: u32, len: u32, max: u32| u64::from(start) + u64::from(len) <= u64::from(max);
       if !fits(left, width, img.width()) || !fits(top, height, img.height()) {
         return Err(invalid(format!(
           "extract region {width}x{height} at {left},{top} is outside the image of {}x{}",
@@ -79,9 +120,16 @@ fn target_size(
   without_enlargement: bool,
 ) -> (u32, u32) {
   let (from_w, from_h) = (f64::from(from.0), f64::from(from.1));
-  let scaled = |scale: f64| ((from_w * scale).round().max(1.0) as u32, (from_h * scale).round().max(1.0) as u32);
+  let scaled = |scale: f64| {
+    (
+      (from_w * scale).round().max(1.0) as u32,
+      (from_h * scale).round().max(1.0) as u32,
+    )
+  };
   let (to_w, to_h) = match (width, height) {
-    (Some(w), Some(h)) if fit == Fit::Inside => scaled((f64::from(w) / from_w).min(f64::from(h) / from_h)),
+    (Some(w), Some(h)) if fit == Fit::Inside => {
+      scaled((f64::from(w) / from_w).min(f64::from(h) / from_h))
+    }
     (Some(w), Some(h)) => (w, h),
     (Some(w), None) => (w, scaled(f64::from(w) / from_w).1),
     (None, Some(h)) => (scaled(f64::from(h) / from_h).0, h),
@@ -103,15 +151,23 @@ fn resize(img: DynamicImage, width: u32, height: u32, fit: Fit) -> Result<Dynami
   // Always RGBA: the resizer is built for that layout alone, which keeps the binary small.
   let has_alpha = img.color().has_alpha();
   let rgba = img.into_rgba8();
-  let source = ImageRef::new(rgba.width(), rgba.height(), &rgba, PixelType::U8x4).map_err(|e| failed(&e))?;
+  let source =
+    ImageRef::new(rgba.width(), rgba.height(), &rgba, PixelType::U8x4).map_err(|e| failed(&e))?;
   let mut out = Image::new(width, height, PixelType::U8x4);
   // The default filter is Lanczos3.
   let mut options = ResizeOptions::new().use_alpha(has_alpha);
   if fit == Fit::Cover {
     options = options.fit_into_destination(None);
   }
-  Resizer::new().resize(&source, &mut out, &options).map_err(|e| failed(&e))?;
-  let out = RgbaImage::from_raw(width, height, out.into_vec()).ok_or_else(|| failed(&"unexpected output size"))?;
+  Resizer::new()
+    .resize(&source, &mut out, &options)
+    .map_err(|e| failed(&e))?;
+  let out = RgbaImage::from_raw(width, height, out.into_vec())
+    .ok_or_else(|| failed(&"unexpected output size"))?;
   let out = DynamicImage::ImageRgba8(out);
-  Ok(if has_alpha { out } else { DynamicImage::ImageRgb8(out.into_rgb8()) })
+  Ok(if has_alpha {
+    out
+  } else {
+    DynamicImage::ImageRgb8(out.into_rgb8())
+  })
 }

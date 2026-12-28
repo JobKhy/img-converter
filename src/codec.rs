@@ -89,7 +89,10 @@ pub struct EncodeOptions {
 
 impl Default for EncodeOptions {
   fn default() -> Self {
-    Self { quality: 80, lossless: false }
+    Self {
+      quality: 80,
+      lossless: false,
+    }
   }
 }
 
@@ -117,12 +120,19 @@ struct Source<'a> {
 /// Reads the header and rejects oversized images before any pixels are allocated.
 fn open(data: &[u8]) -> Result<Source<'_>> {
   let format = Format::detect(data)?;
-  let mut source = if format == Format::Jpeg { open_jpeg(data)? } else { open_other(data, format)? };
+  let mut source = if format == Format::Jpeg {
+    open_jpeg(data)?
+  } else {
+    open_other(data, format)?
+  };
   let info = &mut source.info;
   check_size(info.width, info.height)?;
   if matches!(
     source.orientation,
-    Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
+    Orientation::Rotate90
+      | Orientation::Rotate270
+      | Orientation::Rotate90FlipH
+      | Orientation::Rotate270FlipH
   ) {
     std::mem::swap(&mut info.width, &mut info.height);
   }
@@ -142,7 +152,12 @@ fn open_jpeg(data: &[u8]) -> Result<Source<'static>> {
     return Err(decode_error("the JPEG has no dimensions"));
   }
   Ok(Source {
-    info: Info { width: width as u32, height: height as u32, format: Format::Jpeg, has_alpha: false },
+    info: Info {
+      width: width as u32,
+      height: height as u32,
+      format: Format::Jpeg,
+      has_alpha: false,
+    },
     // Broken EXIF must not make an otherwise readable photo fail.
     orientation: decoder
       .exif()
@@ -162,10 +177,17 @@ fn open_other(data: &[u8], format: Format) -> Result<Source<'_>> {
   let (width, height) = decoder.dimensions();
   check_size(width, height)?;
   if decoder.total_bytes() > MAX_DECODED_BYTES {
-    return Err(fail(format!("Image of {width}x{height} needs too much memory to decode")));
+    return Err(fail(format!(
+      "Image of {width}x{height} needs too much memory to decode"
+    )));
   }
   Ok(Source {
-    info: Info { width, height, format, has_alpha: decoder.color_type().has_alpha() },
+    info: Info {
+      width,
+      height,
+      format,
+      has_alpha: decoder.color_type().has_alpha(),
+    },
     orientation: decoder.orientation().unwrap_or(Orientation::NoTransforms),
     profile: decoder.icc_profile().ok().flatten(),
     decoder: Decoder::Other(Box::new(decoder)),
@@ -174,7 +196,9 @@ fn open_other(data: &[u8], format: Format) -> Result<Source<'_>> {
 
 pub fn check_size(width: u32, height: u32) -> Result<()> {
   if u64::from(width) * u64::from(height) > MAX_PIXELS {
-    return Err(fail(format!("Image of {width}x{height} exceeds pixel limit of {MAX_PIXELS}")));
+    return Err(fail(format!(
+      "Image of {width}x{height} exceeds pixel limit of {MAX_PIXELS}"
+    )));
   }
   Ok(())
 }
@@ -192,7 +216,12 @@ pub fn info(data: &[u8]) -> Result<Info> {
 /// `shrink` gets the upright size and returns how many source pixels go into one output pixel.
 /// JPEGs then decode at a half, quarter or eighth of the size, never below what is needed.
 pub fn decode(data: &[u8], shrink: impl FnOnce(u32, u32) -> f64) -> Result<(DynamicImage, Format)> {
-  let Source { info, orientation, profile, decoder } = open(data)?;
+  let Source {
+    info,
+    orientation,
+    profile,
+    decoder,
+  } = open(data)?;
   let mut img = match decoder {
     Decoder::Jpeg(decoder) => decode_jpeg(*decoder, shrink(info.width, info.height))?,
     Decoder::Other(decoder) => {
@@ -259,7 +288,9 @@ pub fn to_8bit(img: DynamicImage) -> DynamicImage {
 
 pub fn encode(img: &DynamicImage, format: Format, options: EncodeOptions) -> Result<Vec<u8>> {
   if format == Format::WebP && img.width().max(img.height()) > MAX_WEBP_SIDE {
-    return Err(fail(format!("WebP supports at most {MAX_WEBP_SIDE} pixels per side")));
+    return Err(fail(format!(
+      "WebP supports at most {MAX_WEBP_SIDE} pixels per side"
+    )));
   }
   let mut out = Vec::new();
   match format {
@@ -279,7 +310,9 @@ fn encode_jpeg(img: &DynamicImage, quality: u8, out: &mut Vec<u8>) -> Result<()>
   };
   let encoder = jpeg_encoder::Encoder::new(out, quality);
   let result = match img {
-    DynamicImage::ImageRgb8(rgb) => encoder.encode(rgb, width, height, jpeg_encoder::ColorType::Rgb),
+    DynamicImage::ImageRgb8(rgb) => {
+      encoder.encode(rgb, width, height, jpeg_encoder::ColorType::Rgb)
+    }
     _ => encoder.encode(&flatten(img), width, height, jpeg_encoder::ColorType::Rgb),
   };
   result.map_err(|e| fail(format!("Failed to encode image: {e}")))
@@ -300,7 +333,8 @@ fn flatten(img: &DynamicImage) -> RgbImage {
 
 fn encode_webp(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
   let (width, height) = (img.width(), img.height());
-  let mut config = webp::WebPConfig::new().map_err(|()| fail("Failed to set up the WebP encoder"))?;
+  let mut config =
+    webp::WebPConfig::new().map_err(|()| fail("Failed to set up the WebP encoder"))?;
   config.quality = f32::from(quality);
   // Over twice as fast as libwebp's default of 4, for files about 2% larger.
   config.method = 2;
@@ -337,7 +371,11 @@ mod tests {
   #[test]
   fn alpha_survives_colour_conversion() {
     let p3 = ColorProfile::new_display_p3().encode().unwrap();
-    let img = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 40, 30, 77])));
+    let img = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+      2,
+      2,
+      image::Rgba([200, 40, 30, 77]),
+    ));
     assert_eq!(to_srgb(img, &p3).into_rgba8().get_pixel(1, 1)[3], 77);
   }
 
@@ -353,19 +391,34 @@ mod tests {
     let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
     image::ImageEncoder::set_icc_profile(&mut encoder, p3).unwrap();
     red().write_with_encoder(encoder).unwrap();
-    assert!(decode(&png, |_, _| 1.0).unwrap().0.into_rgb8().get_pixel(0, 0)[0] > 205);
+    assert!(
+      decode(&png, |_, _| 1.0)
+        .unwrap()
+        .0
+        .into_rgb8()
+        .get_pixel(0, 0)[0]
+        > 205
+    );
   }
 
   fn jpeg(pixels: &[u8], width: u16, height: u16, color: jpeg_encoder::ColorType) -> Vec<u8> {
     let mut out = Vec::new();
-    jpeg_encoder::Encoder::new(&mut out, 100).encode(pixels, width, height, color).unwrap();
+    jpeg_encoder::Encoder::new(&mut out, 100)
+      .encode(pixels, width, height, color)
+      .unwrap();
     out
   }
 
   #[test]
   fn jpeg_shrinks_while_decoding() {
     let data = jpeg(&[90; 101 * 50 * 3], 101, 50, jpeg_encoder::ColorType::Rgb);
-    for (ratio, size) in [(1.0, (101, 50)), (1.9, (101, 50)), (2.0, (51, 25)), (7.9, (26, 13)), (50.0, (13, 7))] {
+    for (ratio, size) in [
+      (1.0, (101, 50)),
+      (1.9, (101, 50)),
+      (2.0, (51, 25)),
+      (7.9, (26, 13)),
+      (50.0, (13, 7)),
+    ] {
       let (img, _) = decode(&data, |_, _| ratio).unwrap();
       assert_eq!((img.width(), img.height()), size, "ratio {ratio}");
     }
@@ -373,12 +426,22 @@ mod tests {
 
   #[test]
   fn grey_and_cmyk_jpegs_become_rgb() {
-    let grey = decode(&jpeg(&[90; 64], 8, 8, jpeg_encoder::ColorType::Luma), |_, _| 1.0).unwrap().0;
+    let grey = decode(
+      &jpeg(&[90; 64], 8, 8, jpeg_encoder::ColorType::Luma),
+      |_, _| 1.0,
+    )
+    .unwrap()
+    .0;
     let pixel = grey.as_rgb8().expect("RGB").get_pixel(4, 4).0;
     assert!(pixel.iter().all(|v| v.abs_diff(90) <= 2), "{pixel:?}");
 
     // No ink at all is white.
-    let cmyk = decode(&jpeg(&[0; 256], 8, 8, jpeg_encoder::ColorType::Cmyk), |_, _| 1.0).unwrap().0;
+    let cmyk = decode(
+      &jpeg(&[0; 256], 8, 8, jpeg_encoder::ColorType::Cmyk),
+      |_, _| 1.0,
+    )
+    .unwrap()
+    .0;
     let pixel = cmyk.as_rgb8().expect("RGB").get_pixel(4, 4).0;
     assert!(pixel.iter().all(|v| *v >= 250), "{pixel:?}");
   }
